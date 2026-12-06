@@ -1,0 +1,21 @@
+{
+    "name": "FicctModulo236.Editor",
+    "rootNamespace": "FicctModulo236.Editor",
+    "references": [
+        "FicctModulo236.Architecture",
+        "FicctModulo236.Interaction",
+        "Unity.RenderPipelines.Core.Runtime",
+        "Unity.RenderPipelines.Universal.Runtime"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

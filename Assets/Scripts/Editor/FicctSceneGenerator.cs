@@ -1,0 +1,416 @@
+using System;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using FicctModulo236.Architecture;
+using FicctModulo236.Interaction;
+
+namespace FicctModulo236.Editor
+{
+    /// <summary>
+    /// Editor utility and CLI batchmode entrypoint that procedurally constructs
+    /// the complete Módulo 236 (FICCT - UAGRM) scene, saves it to Assets/Scenes/Modulo236_FICCT.unity,
+    /// configures Build Settings, and verifies architectural counts.
+    /// </summary>
+    public static class FicctSceneGenerator
+    {
+        public const string ScenePath = "Assets/Scenes/Modulo236_FICCT.unity";
+
+        [MenuItem("FICCT/Rebuild Scene and Build Linux Player _F7")]
+        public static void BuildSceneAndLinuxPlayer()
+        {
+            BuildAndSaveScene();
+            var options = new BuildPlayerOptions
+            {
+                scenes = new[] { ScenePath },
+                locationPathName = "Builds/FICCT_Modulo236.x86_64",
+                target = BuildTarget.StandaloneLinux64,
+                options = BuildOptions.None
+            };
+            var report = BuildPipeline.BuildPlayer(options);
+            if (report.summary.result != UnityEditor.Build.Reporting.BuildResult.Succeeded)
+                throw new InvalidOperationException($"Linux build failed: {report.summary.result}");
+
+            Debug.Log($"[FICCT] Linux build succeeded: Builds/FICCT_Modulo236.x86_64 ({report.summary.totalSize / (1024f * 1024f):0.1f} MB)");
+        }
+
+        [MenuItem("FICCT/Generate Modulo 236 Scene")]
+        public static void BuildAndSaveScene()
+        {
+            FicctUrpPipelineSetup.EnsureUrpPipelineConfigured();
+
+            Scene scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+
+            SetupLighting();
+
+            var mats = new MaterialLibrary();
+            var root = new GameObject("Modulo236_FICCT_World");
+            FicctUrpPipelineSetup.EnsureGlobalPostProcessVolume(root.transform);
+
+            new ExteriorBuilder(mats).Build(root.transform);
+            new InteriorBuilder(mats).Build(root.transform);
+            new CampusSiteBuilder(mats).Build(root.transform);
+
+            SceneGameplayBinder.BindAll(root);
+
+            CreatePlayer(root.transform, mats);
+            CreateTopDown2DCamera(root.transform);
+            VerifyStructuralCounts(root.transform);
+            PersistGeneratedAssets(mats, root.transform);
+
+            EnsureDirectory("Assets/Scenes");
+            bool saved = EditorSceneManager.SaveScene(scene, ScenePath);
+            if (!saved)
+                throw new InvalidOperationException($"Failed to save scene at {ScenePath}");
+
+            EditorBuildSettings.scenes = new[]
+            {
+                new EditorBuildSettingsScene(ScenePath, true)
+            };
+            AssetDatabase.SaveAssets();
+            AssetDatabase.Refresh();
+
+            Debug.Log($"[FICCT] Scene generated and saved successfully: {ScenePath}");
+        }
+
+        private static void SetupLighting()
+        {
+            var moonObj = new GameObject("DirectionalMoon");
+            var moon = moonObj.AddComponent<Light>();
+            moon.type = LightType.Directional;
+            moon.color = new Color(0.88f, 0.92f, 0.98f);
+            moon.intensity = 1.15f;
+            moon.shadows = LightShadows.Soft;
+            moonObj.transform.eulerAngles = new Vector3(55f, -32f, 0f);
+
+            // Bright ambient sky fill
+            var skyFillObj = new GameObject("DirectionalNightFill");
+            var skyFill = skyFillObj.AddComponent<Light>();
+            skyFill.type = LightType.Directional;
+            skyFill.color = new Color(0.70f, 0.78f, 0.90f);
+            skyFill.intensity = 0.45f;
+            skyFill.shadows = LightShadows.None;
+            skyFillObj.transform.eulerAngles = new Vector3(38f, 142f, 0f);
+
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
+            RenderSettings.ambientLight = new Color(0.42f, 0.46f, 0.52f);
+            RenderSettings.ambientIntensity = 1.15f;
+            DynamicGI.UpdateEnvironment();
+        }
+
+        private static void CreatePlayer(Transform parent, MaterialLibrary mats)
+        {
+            var player = new GameObject("Player_FirstPerson");
+            player.transform.SetParent(parent, false);
+            player.transform.position = new Vector3(0f, 0.2f, -9.5f);
+            player.transform.rotation = Quaternion.identity;
+
+            var cc = player.AddComponent<CharacterController>();
+            cc.height = 1.75f;
+            cc.radius = 0.30f;
+            cc.center = new Vector3(0f, 0.875f, 0f);
+            cc.stepOffset = 0.35f;
+
+            // Stylized humanoid body (visible in 3rd-person [V])
+            var bodyRoot = new GameObject("CharacterBody");
+            bodyRoot.transform.SetParent(player.transform, false);
+
+            var torso = MeshHelper.CreateBox("Torso", bodyRoot.transform,
+                new Vector3(0f, 1.10f, 0f), new Vector3(0.42f, 0.56f, 0.24f), mats.RoyalBlue, false);
+            _ = torso;
+            MeshHelper.CreateBox("Backpack", bodyRoot.transform,
+                new Vector3(0f, 1.12f, -0.17f), new Vector3(0.32f, 0.40f, 0.14f), mats.CharcoalGray, false);
+            var head = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            head.name = "Head";
+            head.transform.SetParent(bodyRoot.transform, false);
+            head.transform.localPosition = new Vector3(0f, 1.56f, 0f);
+            head.transform.localScale = new Vector3(0.28f, 0.30f, 0.28f);
+            UnityEngine.Object.DestroyImmediate(head.GetComponent<Collider>());
+            head.GetComponent<MeshRenderer>().sharedMaterial = mats.DeskWhite;
+
+            var lArmPivot = MeshHelper.CreateGroup("LeftArmPivot", bodyRoot.transform, new Vector3(-0.27f, 1.32f, 0f));
+            MeshHelper.CreateBox("LeftArm", lArmPivot.transform, new Vector3(0f, -0.24f, 0f), new Vector3(0.12f, 0.52f, 0.12f), mats.RoyalBlue, false);
+
+            var rArmPivot = MeshHelper.CreateGroup("RightArmPivot", bodyRoot.transform, new Vector3(0.27f, 1.32f, 0f));
+            MeshHelper.CreateBox("RightArm", rArmPivot.transform, new Vector3(0f, -0.24f, 0f), new Vector3(0.12f, 0.52f, 0.12f), mats.RoyalBlue, false);
+
+            var lLegPivot = MeshHelper.CreateGroup("LeftLegPivot", bodyRoot.transform, new Vector3(-0.11f, 0.80f, 0f));
+            MeshHelper.CreateBox("LeftLeg", lLegPivot.transform, new Vector3(0f, -0.38f, 0f), new Vector3(0.15f, 0.76f, 0.16f), mats.CharcoalGray, false);
+
+            var rLegPivot = MeshHelper.CreateGroup("RightLegPivot", bodyRoot.transform, new Vector3(0.11f, 0.80f, 0f));
+            MeshHelper.CreateBox("RightLeg", rLegPivot.transform, new Vector3(0f, -0.38f, 0f), new Vector3(0.15f, 0.76f, 0.16f), mats.CharcoalGray, false);
+
+            var camObj = new GameObject("MainCamera");
+            camObj.tag = "MainCamera";
+            camObj.transform.SetParent(player.transform, false);
+            camObj.transform.localPosition = new Vector3(0f, 1.62f, 0f);
+            var cam = camObj.AddComponent<Camera>();
+            cam.nearClipPlane = 0.1f;
+            cam.farClipPlane = 250f;
+            cam.fieldOfView = 65f;
+            camObj.AddComponent<AudioListener>();
+            FicctUrpPipelineSetup.ConfigureCameraForUrp(cam);
+
+            var flashObj = new GameObject("Flashlight");
+            flashObj.transform.SetParent(camObj.transform, false);
+            var spot = flashObj.AddComponent<Light>();
+            spot.type = LightType.Spot;
+            spot.range = 30f;
+            spot.spotAngle = 48f;
+            spot.innerSpotAngle = 26f;
+            spot.color = new Color(1.0f, 0.95f, 0.86f);
+            spot.intensity = 2.8f;
+            spot.shadows = LightShadows.Soft;
+            spot.enabled = true;
+
+            var fpc = player.AddComponent<FirstPersonController>();
+            player.AddComponent<TextureThemeSwitcher>();
+            fpc.BindCharacterRig(bodyRoot, lArmPivot.transform, rArmPivot.transform, lLegPivot.transform, rLegPivot.transform);
+        }
+
+        private static void VerifyStructuralCounts(Transform root)
+        {
+            int elevators = root.GetComponentsInChildren<ElevatorController>(true).Length;
+            int doors = root.GetComponentsInChildren<DoorController>(true).Length;
+
+            int classroomsF1To3 = 0;
+            int classroom42 = 0;
+            int labsF4 = 0;
+            int bathroomsF1To3 = 0;
+            int bathroomsF4 = 0;
+
+            foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
+            {
+                if (t.name.StartsWith("Room_236-1") || t.name.StartsWith("Room_236-2") || t.name.StartsWith("Room_236-3"))
+                    classroomsF1To3++;
+                else if (t.name == "Room_236-42")
+                    classroom42++;
+                else if (t.name.StartsWith("Room_LAB-4"))
+                    labsF4++;
+                else if (t.name.StartsWith("Bathroom_") && (t.name.EndsWith("_F1") || t.name.EndsWith("_F2") || t.name.EndsWith("_F3")))
+                    bathroomsF1To3++;
+                else if (t.name.StartsWith("Bathroom_") && t.name.EndsWith("_F4"))
+                    bathroomsF4++;
+            }
+
+            if (elevators != 2) throw new InvalidOperationException($"Expected 2 elevators, got {elevators}");
+            if (classroomsF1To3 != 18) throw new InvalidOperationException($"Expected 18 classrooms across floors 1-3, got {classroomsF1To3}");
+            if (classroom42 != 1) throw new InvalidOperationException($"Expected Aula 236-42 on floor 4, got {classroom42}");
+            if (labsF4 != 5) throw new InvalidOperationException($"Expected 5 computer labs on floor 4, got {labsF4}");
+            if (bathroomsF1To3 != 6) throw new InvalidOperationException($"Expected 6 bathrooms across floors 1-3, got {bathroomsF1To3}");
+            if (bathroomsF4 != 1) throw new InvalidOperationException($"Expected 1 bathroom on floor 4, got {bathroomsF4}");
+
+            Debug.Log($"[FICCT] Verified: {elevators} elevators, {classroomsF1To3} classrooms (F1-F3), {labsF4} computer labs (F4 x 40 PCs), {bathroomsF1To3} bathrooms (F1-F3), {bathroomsF4} bathroom (F4), {doors} interactive doors.");
+        }
+
+        private static string SanitizeFilename(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "Unnamed";
+            string safe = name.Replace('/', '_').Replace('\\', '_').Replace('\n', '_').Replace('\r', '_').Replace(':', '_').Replace('"', '_').Replace('\'', '_').Replace('<', '_').Replace('>', '_').Replace('|', '_').Replace('?', '_').Replace('*', '_');
+            foreach (char c in System.IO.Path.GetInvalidFileNameChars())
+            {
+                safe = safe.Replace(c, '_');
+            }
+            return safe;
+        }
+
+        private static void PersistGeneratedAssets(MaterialLibrary mats, Transform root)
+        {
+            EnsureDirectory("Assets/Generated/Textures");
+            EnsureDirectory("Assets/Generated/Materials");
+            EnsureDirectory("Assets/Generated/Meshes");
+
+            var texMap = new System.Collections.Generic.Dictionary<Texture2D, Texture2D>();
+            foreach (var kvp in mats.Textures.CachedTextures)
+            {
+                string safeKey = SanitizeFilename(kvp.Key);
+                string texPath = $"Assets/Generated/Textures/{safeKey}.asset";
+                Texture2D existingTex = AssetDatabase.LoadAssetAtPath<Texture2D>(texPath);
+                if (existingTex == null)
+                {
+                    AssetDatabase.CreateAsset(kvp.Value, texPath);
+                    texMap[kvp.Value] = kvp.Value;
+                }
+                else
+                {
+                    EditorUtility.CopySerialized(kvp.Value, existingTex);
+                    texMap[kvp.Value] = existingTex;
+                }
+            }
+
+            foreach (var kvp in mats.CachedMaterials)
+            {
+                if (kvp.Value.mainTexture is Texture2D t && texMap.TryGetValue(t, out Texture2D savedTex))
+                {
+                    kvp.Value.mainTexture = savedTex;
+                    if (kvp.Value.HasProperty("_BaseMap"))
+                        kvp.Value.SetTexture("_BaseMap", savedTex);
+                }
+
+                string safeKey = SanitizeFilename(kvp.Key);
+                string matPath = $"Assets/Generated/Materials/{safeKey}.mat";
+                if (AssetDatabase.LoadAssetAtPath<Material>(matPath) == null)
+                    AssetDatabase.CreateAsset(kvp.Value, matPath);
+                else
+                {
+                    Material existing = AssetDatabase.LoadAssetAtPath<Material>(matPath);
+                    EditorUtility.CopySerialized(kvp.Value, existing);
+                    foreach (MeshRenderer mr in root.GetComponentsInChildren<MeshRenderer>(true))
+                    {
+                        if (mr.sharedMaterial == kvp.Value)
+                            mr.sharedMaterial = existing;
+                    }
+                }
+            }
+
+            int meshIdx = 0;
+            foreach (MeshFilter mf in root.GetComponentsInChildren<MeshFilter>(true))
+            {
+                Mesh mesh = mf.sharedMesh;
+                if (mesh == null || AssetDatabase.Contains(mesh)) continue;
+                string safeName = string.IsNullOrEmpty(mesh.name) ? $"Mesh_{meshIdx}" : mesh.name.Replace("/", "_");
+                string meshPath = $"Assets/Generated/Meshes/{safeName}_{meshIdx++}.asset";
+                AssetDatabase.CreateAsset(mesh, meshPath);
+            }
+        }
+
+        private static void CreateTopDown2DCamera(Transform parent)
+        {
+            var camObj = new GameObject("Camara_TopDown_2D_PB");
+            camObj.transform.SetParent(parent, false);
+            camObj.transform.position = new Vector3(0f, 25f, 24.5f);
+            camObj.transform.eulerAngles = new Vector3(90f, 0f, 0f);
+
+            var cam = camObj.AddComponent<Camera>();
+            cam.orthographic = true;
+            cam.orthographicSize = 27f;
+            cam.nearClipPlane = 0.1f;
+            cam.farClipPlane = 100f;
+            cam.depth = -2;
+            cam.clearFlags = CameraClearFlags.Skybox;
+        }
+
+        [MenuItem("FICCT/Planta Baja/Aislar Vista 2D PB")]
+        public static void IsolatePlantaBaja2D()
+        {
+            IsolateFloor2D(0);
+        }
+
+        [MenuItem("FICCT/Pisos Superiores/Aislar Piso 1 (2D)")]
+        public static void IsolatePiso1_2D() => IsolateFloor2D(1);
+
+        [MenuItem("FICCT/Pisos Superiores/Aislar Piso 2 (2D)")]
+        public static void IsolatePiso2_2D() => IsolateFloor2D(2);
+
+        [MenuItem("FICCT/Pisos Superiores/Aislar Piso 3 (2D)")]
+        public static void IsolatePiso3_2D() => IsolateFloor2D(3);
+
+        [MenuItem("FICCT/Pisos Superiores/Aislar Piso 4 (2D)")]
+        public static void IsolatePiso4_2D() => IsolateFloor2D(4);
+
+        public static void IsolateFloor2D(int floor)
+        {
+            var exterior = GameObject.Find("ExteriorShell");
+            if (exterior != null) exterior.SetActive(false);
+
+            var floor0 = GameObject.Find("Floor_0");
+            if (floor0 != null) floor0.SetActive(floor == 0);
+
+            var upperFloors = GameObject.Find("UpperFloors");
+            if (upperFloors != null)
+            {
+                upperFloors.SetActive(floor > 0);
+                for (int f = 1; f < BuildingSpec.FloorCount; f++)
+                {
+                    var flObj = upperFloors.transform.Find($"Floor_{f}");
+                    if (flObj != null) flObj.gameObject.SetActive(f == floor);
+                }
+            }
+
+            var upperSlabs = GameObject.Find("UpperFloorSlabs");
+            if (upperSlabs != null)
+            {
+                upperSlabs.SetActive(floor > 0);
+                for (int f = 1; f < BuildingSpec.FloorCount; f++)
+                {
+                    var slabAbove = upperSlabs.transform.Find($"Slab_F{f}");
+                    if (slabAbove != null) slabAbove.gameObject.SetActive(f < floor);
+
+                    var ceilAbove = upperSlabs.transform.Find($"Ceiling_F{f - 1}");
+                    if (ceilAbove != null) ceilAbove.gameObject.SetActive(f - 1 < floor);
+
+                    var balc = upperSlabs.transform.Find(f == 1 ? "Slab_F1_Balcony" : $"Slab_F{f}_FrontBay");
+                    if (balc != null) balc.gameObject.SetActive(f <= floor);
+                }
+
+                var topCeil = upperSlabs.transform.Find("Slab_Ceiling_F4");
+                if (topCeil != null) topCeil.gameObject.SetActive(false);
+            }
+
+            float targetY = BuildingSpec.FloorY(floor);
+            var sceneView = SceneView.lastActiveSceneView ?? EditorWindow.GetWindow<SceneView>();
+            if (sceneView != null)
+            {
+                sceneView.orthographic = true;
+                sceneView.in2DMode = false;
+                sceneView.LookAt(new Vector3(0f, targetY, 24.5f), Quaternion.Euler(90f, 0f, 0f), 32f);
+                sceneView.Repaint();
+                sceneView.Focus();
+            }
+            Debug.Log($"[FICCT] Piso {floor} aislado en vista 2D superior para edición arquitectónica.");
+        }
+
+        [MenuItem("FICCT/Planta Baja/Restaurar Vista 3D Completa")]
+        public static void RestoreFullBuilding3D()
+        {
+            var exterior = GameObject.Find("ExteriorShell");
+            if (exterior != null) exterior.SetActive(true);
+
+            var floor0 = GameObject.Find("Floor_0");
+            if (floor0 != null) floor0.SetActive(true);
+
+            var upperFloors = GameObject.Find("UpperFloors");
+            if (upperFloors != null)
+            {
+                upperFloors.SetActive(true);
+                for (int f = 1; f < BuildingSpec.FloorCount; f++)
+                {
+                    var flObj = upperFloors.transform.Find($"Floor_{f}");
+                    if (flObj != null) flObj.gameObject.SetActive(true);
+                }
+            }
+
+            var upperSlabs = GameObject.Find("UpperFloorSlabs");
+            if (upperSlabs != null)
+            {
+                upperSlabs.SetActive(true);
+                foreach (Transform child in upperSlabs.transform)
+                    child.gameObject.SetActive(true);
+            }
+
+            if (SceneView.lastActiveSceneView != null)
+            {
+                SceneView.lastActiveSceneView.orthographic = false;
+                SceneView.lastActiveSceneView.LookAt(new Vector3(0f, 10f, 0f), Quaternion.Euler(25f, -35f, 0f), 45f);
+                SceneView.lastActiveSceneView.Repaint();
+            }
+            Debug.Log("[FICCT] Edificio completo restaurado.");
+        }
+
+        private static void EnsureDirectory(string assetFolder)
+        {
+            if (AssetDatabase.IsValidFolder(assetFolder)) return;
+            string[] parts = assetFolder.Split('/');
+            string current = parts[0];
+            for (int i = 1; i < parts.Length; i++)
+            {
+                string next = $"{current}/{parts[i]}";
+                if (!AssetDatabase.IsValidFolder(next))
+                    AssetDatabase.CreateFolder(current, parts[i]);
+                current = next;
+            }
+        }
+    }
+}
+
